@@ -2,7 +2,7 @@
 # Copyright 2026 Ken McMullan 2E0UMK
 #
 # Yaesu FT-891 staged-mode CHIRP driver
-# First working download version.
+# First working download and upload version.
 #
 # Downloads all 99 memories into a local CHIRP image.
 # CAT settings: 4800 baud, 8 data bits, no parity, 1 stop bit.
@@ -170,10 +170,14 @@ class FT891Radio(chirp_common.CloneModeRadio):
     def sync_out(self):
         """Upload changed memories and verify each by reading it back."""
 
-        if not hasattr(self, "_original_image"):
-            raise errors.RadioError(
-                "No original image available. Download from the radio first."
-            )
+#        if not hasattr(self, "_original_image"):
+#            raise errors.RadioError(
+#                "No original image available. Download from the radio first."
+#            )
+
+        baseline_available = (
+            hasattr(self, "_original_image")
+            and len(self._original_image) == MEMORY_COUNT * RECORD_LENGTH )
 
         self.pipe.timeout = 2
 
@@ -198,19 +202,25 @@ class FT891Radio(chirp_common.CloneModeRadio):
                 self._mmap[offset:offset + RECORD_LENGTH]
             )
 
-            original = bytes(
-                self._original_image[offset:offset + RECORD_LENGTH]
-            )
+#            original = bytes(
+#                self._original_image[offset:offset + RECORD_LENGTH]
+#            )
 
-            # Nothing to do if this memory has not changed.
-            if record == original:
-                status.cur = number
-                self.status_fn(status)
-                continue
+            if baseline_available:
+                original = bytes(
+                    self._original_image[offset:offset + RECORD_LENGTH]
+                )
+
+                # Nothing to do if this memory has not changed.
+                if record == original:
+                    status.cur = number
+                    self.status_fn(status)
+                    continue
 
             # Deleting an existing memory is not yet supported.
             if record == EMPTY_RECORD:
-                if original != EMPTY_RECORD:
+
+                if baseline_available and original != EMPTY_RECORD:
                     raise errors.RadioError(
                         "Channel %d has been cleared in CHIRP, "
                         "but radio memory erasure is not implemented."
@@ -276,7 +286,8 @@ class FT891Radio(chirp_common.CloneModeRadio):
                 )
 
             # Mark this memory as successfully uploaded.
-            self._original_image[offset:offset + RECORD_LENGTH] = record
+            if baseline_available:
+                self._original_image[offset:offset + RECORD_LENGTH] = record
 
             changed_count += 1
 
