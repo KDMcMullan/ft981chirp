@@ -372,6 +372,7 @@ class FT891Radio(chirp_common.CloneModeRadio):
 
         return mem
 
+
     def set_memory(self, memory):
         """Modify the local image only. No CAT command is sent here."""
 
@@ -383,7 +384,7 @@ class FT891Radio(chirp_common.CloneModeRadio):
         offset = (memory.number - 1) * RECORD_LENGTH
 
         if memory.empty:
-            self._mmap[offset:offset + RECORD_LENGTH] = EMPTY_RECORD
+            self._mmap.set(offset, EMPTY_RECORD)
             return
 
         if memory.mode not in MODE_TO_CODE:
@@ -404,8 +405,9 @@ class FT891Radio(chirp_common.CloneModeRadio):
         record[0:9] = ("%09d" % memory.freq).encode("ascii")
         record[16:17] = MODE_TO_CODE[memory.mode].encode("ascii")
 
-        self._mmap[offset:offset + RECORD_LENGTH] = bytes(record)
+        self._mmap.set(offset, bytes(record))
 
+                    
     def get_raw_memory(self, number):
 
         offset = (number - 1) * RECORD_LENGTH
