@@ -2,6 +2,7 @@
 # Copyright 2026 Ken McMullan 2E0UMK
 #
 # Yaesu FT-891 staged-mode CHIRP driver
+# First working download version.
 #
 # Downloads all 99 memories into a local CHIRP image.
 # CAT settings: 4800 baud, 8 data bits, no parity, 1 stop bit.
@@ -162,11 +163,17 @@ class FT891Radio(chirp_common.CloneModeRadio):
             self.status_fn(status)
 
         self._mmap = memmap.MemoryMapBytes(bytes(image))
+        self._original_image = bytearray(image)
         self.process_mmap()
 
 
     def sync_out(self):
-        """Upload populated memories and verify each by reading it back."""
+        """Upload changed memories and verify each by reading it back."""
+
+        if not hasattr(self, "_original_image"):
+            raise errors.RadioError(
+                "No original image available. Download from the radio first."
+            )
 
         self.pipe.timeout = 2
 
@@ -179,19 +186,37 @@ class FT891Radio(chirp_common.CloneModeRadio):
         status = chirp_common.Status()
         status.max = MEMORY_COUNT
         status.cur = 0
-        status.msg = "Uploading FT-891 memories"
+        status.msg = "Uploading changed FT-891 memories"
+
+        changed_count = 0
 
         for number in range(1, MEMORY_COUNT + 1):
 
             offset = (number - 1) * RECORD_LENGTH
+
             record = bytes(
                 self._mmap[offset:offset + RECORD_LENGTH]
             )
 
-            # Leave empty radio memories untouched.
-            if record == EMPTY_RECORD:
+            original = bytes(
+                self._original_image[offset:offset + RECORD_LENGTH]
+            )
+
+            # Nothing to do if this memory has not changed.
+            if record == original:
                 status.cur = number
                 self.status_fn(status)
+                continue
+
+            # Deleting an existing memory is not yet supported.
+            if record == EMPTY_RECORD:
+                if original != EMPTY_RECORD:
+                    raise errors.RadioError(
+                        "Channel %d has been cleared in CHIRP, "
+                        "but radio memory erasure is not implemented."
+                        % number
+                    )
+
                 continue
 
             try:
@@ -211,15 +236,6 @@ class FT891Radio(chirp_common.CloneModeRadio):
                     "Invalid frequency in channel %d" % number
                 )
 
-            # MW fields:
-            # Channel (3), frequency (9), clarifier direction (+/-),
-            # clarifier offset (4), clarifier enable (1),
-            # fixed (1), mode (1), fixed (1), CTCSS (1),
-            # fixed (2), repeater shift (1).
-            #
-            # The radio's MR response has a VFO/MEMORY flag at
-            # index 17. MW instead requires its fixed P7 field = 0.
-
             command = (
                 "MW"
                 + ("%03d" % number)
@@ -229,11 +245,8 @@ class FT891Radio(chirp_common.CloneModeRadio):
             )
 
             self._cat_write(command)
-
-            # Allow the radio to complete the memory write.
             time.sleep(0.2)
 
-            # Verify the write by selecting and reading the channel.
             self._cat_write("MC%03d" % number)
             time.sleep(0.2)
 
@@ -251,9 +264,6 @@ class FT891Radio(chirp_common.CloneModeRadio):
                     % (number, response)
                 )
 
-            # Compare all writable fields. Index 17 is excluded
-            # because MR reports memory status whereas MW uses
-            # a fixed P7 value.
             if (
                 response[0:17] != record_text[0:17]
                 or response[18:22] != record_text[18:22]
@@ -265,6 +275,11 @@ class FT891Radio(chirp_common.CloneModeRadio):
                     % (number, record_text, response)
                 )
 
+            # Mark this memory as successfully uploaded.
+            self._original_image[offset:offset + RECORD_LENGTH] = record
+
+            changed_count += 1
+
             LOG.info(
                 "FT-891 memory %03d written and verified",
                 number
@@ -272,6 +287,11 @@ class FT891Radio(chirp_common.CloneModeRadio):
 
             status.cur = number
             self.status_fn(status)
+
+        LOG.info(
+            "FT-891 upload complete: %d memories written",
+            changed_count
+        )
 
 
     def process_mmap(self):
